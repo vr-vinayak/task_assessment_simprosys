@@ -76,22 +76,33 @@ def create_article():
     """This endpoint is used to create the article."""
     "Payload example: {\"company_name\": \"Company A\", \"title\": \"Article Title\", \"url\": \"https://example.com/article\", \"content\": \"This is the content of the article.\", \"status\": \"published\", \"category\": \"Technology\", \"summary\": \"This is a summary of the article.\"}"
     data = request.get_json()
+    if not isinstance(data, dict):
+        return jsonify({'error': 'Request body must be a JSON object.'}), 400
+
+    required_fields = ('company_name', 'title', 'url', 'content', 'category')
+    missing_fields = [field for field in required_fields if not data.get(field)]
+    if missing_fields:
+        return jsonify({
+            'error': f"Missing required field(s): {', '.join(missing_fields)}."
+        }), 400
+
     try:
         article = Article(
             company_name=data['company_name'],
             title=data['title'],
             url=data['url'],
             content=data['content'],
+            category=data['category'],
             status=ProcessingStatus(data.get('status', ProcessingStatus.PENDING)),
             created_at=datetime.now(timezone.utc)
         )
         db.session.add(article)
         db.session.commit()
         return jsonify(article.to_dict()), 201
-    except IntegrityError as e:
-        error='Company name must be unique. An article with this company name already exists.'
+    except IntegrityError:
         db.session.rollback()
-        return jsonify({'error': error}), 400
+        app.logger.exception('Failed to create article due to a database constraint.')
+        return jsonify({'error': 'Article violates a database constraint.'}), 400
 
 def get_article(article_id):
     """This function is used to fetch a specific article by its ID."""

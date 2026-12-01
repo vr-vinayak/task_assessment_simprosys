@@ -1,4 +1,5 @@
 # Flask & Celery News Article API
+[![Ask DeepWiki](https://devin.ai/assets/askdeepwiki.png)](https://deepwiki.com/vr-vinayak/task_assessment_simprosys)
 
 This project is a Python-based web service for creating, listing, and processing news articles for companies. It uses Flask for the web framework, SQLAlchemy for database interaction, and Celery with a Redis backend for asynchronous task processing.
 
