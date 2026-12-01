@@ -136,7 +136,7 @@ def fetch_all_articles():
 """Define a Celery task to process articles asynchronously."""
 # Define a background task
 @shared_task(ignore_result=False)
-def process_article_from_db(flag="single", article_id=None):
+def process_article_from_db(flag=None, article_id=None):
     """This function is used to process articles asynchronously and mark them as completed
      by adding summary to the article."""
     try:
@@ -175,7 +175,7 @@ def process_specific_article(article_id):
 @app.route('/v1/process-articles', methods=['POST'])
 def process_articles():
     """This endpoint is used to trigger the processing of articles asynchronously."""
-    task = process_article_from_db.delay()
+    task = process_article_from_db.delay(flag="all")
     return jsonify({"status": "success", "message": "Article processing started", "task_id": task.id}), 202
 
 def get_task_status(task_id):

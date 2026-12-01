@@ -72,6 +72,9 @@ Follow these instructions to get a copy of the project up and running on your lo
     ```
     The Flask application will start on `http://127.0.0.1:5000`. The SQLite database file (`mydatabase.db`) will be created automatically in the project directory.
 
+    run celery in another tab:
+     - celery -A app.celery_app worker --loglevel=info --pool=solo
+
 ## API Endpoints
 
 ### Health Check
