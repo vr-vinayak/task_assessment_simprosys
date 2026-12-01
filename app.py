@@ -10,7 +10,7 @@ from flask import Flask, jsonify, request
 from flask_sqlalchemy import SQLAlchemy
 
 from helper.celery_util import celery_init_app
-from helper.util import generate_summary
+from helper.util import generate_category, generate_summary
 
 app = Flask(__name__)
 
@@ -65,13 +65,13 @@ class Article(db.Model):
 with app.app_context():
     db.create_all()
 
-@app.route('/health-check', methods=['GET'])
+@app.route('/v1/health-check', methods=['GET'])
 def health_check():
     """This endpoint is used to check the health of the application."""
     return jsonify({'status': 'ok', 'message': 'Application is running successfully.'}), 200
 
 
-@app.route('/articles', methods=['POST'])
+@app.route('/v1/articles', methods=['POST'])
 def create_article():
     """This endpoint is used to create the article."""
     "Payload example: {\"company_name\": \"Company A\", \"title\": \"Article Title\", \"url\": \"https://example.com/article\", \"content\": \"This is the content of the article.\", \"status\": \"published\", \"category\": \"Technology\", \"summary\": \"This is a summary of the article.\"}"
@@ -82,9 +82,7 @@ def create_article():
             title=data['title'],
             url=data['url'],
             content=data['content'],
-            category=data['category'],
             status=ProcessingStatus(data.get('status', ProcessingStatus.PENDING)),
-            summary= generate_summary(data['content']),
             created_at=datetime.now(timezone.utc)
         )
         db.session.add(article)
@@ -103,12 +101,12 @@ def get_article(article_id):
     else:
         return jsonify({"status": "error", "message": "Article not found"}), 404
 
-@app.route('/articles/<int:article_id>', methods=['GET'])
+@app.route('/v1/articles/<int:article_id>', methods=['GET'])
 def fetch_article(article_id):
     """This endpoint is used to fetch a specific article by its ID."""
     return get_article(article_id)
 
-@app.route('/articles', methods=['GET'])
+@app.route('/v1/articles', methods=['GET'])
 def fetch_all_articles():
     """This endpoint is used to fetch all articles."""
     page = request.args.get('page', 1, type=int)  # Default to page 1 if not specified
@@ -127,9 +125,64 @@ def fetch_all_articles():
 """Define a Celery task to process articles asynchronously."""
 # Define a background task
 @shared_task(ignore_result=False)
-def process_article_from_db(a: int, b: int) -> int:
-    return a + b
+def process_article_from_db(flag="single", article_id=None):
+    """This function is used to process articles asynchronously and mark them as completed
+     by adding summary to the article."""
+    try:
+        if flag == "single":
+            # Process a single article
+            if not article_id:
+                raise ValueError("Article ID is required for single article processing")
+            article = Article.query.get(article_id)
+            if not article:
+                raise ValueError("Article not found")
+            article.status = ProcessingStatus.PROCESSING
+            article.summary = generate_summary(article.content)
+            article.category = generate_category(article.title, article.content)
+        else:
+            for article in Article.query.filter_by(status=ProcessingStatus.PENDING).all():
+                article.status = ProcessingStatus.PROCESSING
+                article.summary = generate_summary(article.content)
+                article.category = generate_category(article.title, article.content)
+            article.status = ProcessingStatus.COMPLETED
+            db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Error processing articles: {e}")
 
+@app.route('/v1/process-specific-article/<int:article_id>', methods=['POST'])
+def process_specific_article(article_id):
+    """This endpoint is used to trigger the processing of a specific article asynchronously."""
+    article = Article.query.get(article_id)
+    if not article:
+        return jsonify({"status": "error", "message": "Article not found"}), 404
+    article.status = ProcessingStatus.PENDING
+    db.session.commit()
+    task = process_article_from_db.delay(flag="single", article_id=article_id)
+    return jsonify({"status": "success", "message": "Article processing started", "task_id": task.id}), 202
+
+@app.route('/v1/process-articles', methods=['POST'])
+def process_articles():
+    """This endpoint is used to trigger the processing of articles asynchronously."""
+    task = process_article_from_db.delay()
+    return jsonify({"status": "success", "message": "Article processing started", "task_id": task.id}), 202
+
+def get_task_status(task_id):
+    """This function is used to fetch the status of a specific task by its ID."""
+    task_result = AsyncResult(task_id, app=celery_app)
+    if task_result:
+        return jsonify({"status": "success", "message": "Task status fetched successfully", "task_id": task_id, "task_status": task_result.status}), 200
+    else:
+        return jsonify({"status": "error", "message": "Task not found"}), 404
+
+def fetch_task_status(task_id):
+    """This endpoint is used to fetch the status of a specific task by its ID."""
+    return get_task_status(task_id)
+
+@app.route('/v1/task-status/<string:task_id>', methods=['GET'])
+def task_status(task_id):
+    """This endpoint is used to fetch the status of a specific task by its ID."""
+    return fetch_task_status(task_id)
 
 if __name__ == '__main__':
     app.run(debug=True)
