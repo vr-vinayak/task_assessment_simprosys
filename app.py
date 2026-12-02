@@ -39,10 +39,10 @@ class Article(db.Model):
     company_name = db.Column(db.String(100), nullable=False)
     title = db.Column(db.String(200), nullable=False)
     url = db.Column(db.String(200), nullable=False)
-    content = db.Column(db.Text, nullable=False)
+    content = db.Column(db.Text, nullable=True, default=None)
     status = db.Column(db.Enum(ProcessingStatus), default=ProcessingStatus.PENDING, nullable=False)
-    category = db.Column(db.String(100), nullable=False)
-    summary = db.Column(db.Text, nullable=True)
+    category = db.Column(db.String(100), nullable=True, default=None)
+    summary = db.Column(db.Text, nullable=True, default=None)
     created_at = db.Column(db.DateTime, nullable=False)
 
     def __repr__(self):
@@ -74,13 +74,22 @@ def health_check():
 @app.route('/v1/articles', methods=['POST'])
 def create_article():
     """This endpoint is used to create the article."""
-    "Payload example: {\"company_name\": \"Company A\", \"title\": \"Article Title\", \"url\": \"https://example.com/article\", \"content\": \"This is the content of the article.\", \"status\": \"published\", \"category\": \"Technology\", \"summary\": \"This is a summary of the article.\"}"
-    data = request.get_json()
-    if not isinstance(data, dict):
-        return jsonify({'error': 'Request body must be a JSON object.'}), 400
 
-    required_fields = ('company_name', 'title', 'url', 'content', 'category')
-    missing_fields = [field for field in required_fields if not data.get(field)]
+    data = request.get_json()
+
+    if not isinstance(data, dict):
+        return jsonify({
+            'error': 'Request body must be a JSON object.'
+        }), 400
+
+    # Category is optional
+    required_fields = ( 'company_name', 'title', 'url')
+
+    missing_fields = [
+        field for field in required_fields
+        if not data.get(field)
+    ]
+
     if missing_fields:
         return jsonify({
             'error': f"Missing required field(s): {', '.join(missing_fields)}."
@@ -91,18 +100,29 @@ def create_article():
             company_name=data['company_name'],
             title=data['title'],
             url=data['url'],
-            content=data['content'],
-            category=data['category'],
-            status=ProcessingStatus(data.get('status', ProcessingStatus.PENDING)),
+            content=data.get('content'),
+            category=data.get('category'),  # None if not provided
+            status=ProcessingStatus(
+                data.get('status', ProcessingStatus.PENDING)
+            ),
             created_at=datetime.now(timezone.utc)
         )
+
         db.session.add(article)
         db.session.commit()
+
         return jsonify(article.to_dict()), 201
+
     except IntegrityError:
         db.session.rollback()
-        app.logger.exception('Failed to create article due to a database constraint.')
-        return jsonify({'error': 'Article violates a database constraint.'}), 400
+
+        app.logger.exception(
+            'Failed to create article due to a database constraint.'
+        )
+
+        return jsonify({
+            'error': 'Article violates a database constraint.'
+        }), 400
 
 def get_article(article_id):
     """This function is used to fetch a specific article by its ID."""
@@ -131,36 +151,108 @@ def fetch_all_articles():
         articles = Article.query.paginate(page=page, per_page=page_size, error_out=False)
     if not articles:
         return jsonify({"status": "error", "message": "No articles found"}), 404
-    return jsonify({"status": "success", "message": "Articles fetched successfully", "data": [article.to_dict() for article in articles]}), 200
+    return jsonify({"status": "success", "message": "Articles fetched successfully", "count": articles.total, "data": [article.to_dict() for article in articles]}), 200
 
 """Define a Celery task to process articles asynchronously."""
 # Define a background task
+
 @shared_task(ignore_result=False)
 def process_article_from_db(flag=None, article_id=None):
-    """This function is used to process articles asynchronously and mark them as completed
-     by adding summary to the article."""
+    """
+    Process articles asynchronously.
+
+    Generates summary and category using available article
+    information, even when content is None.
+    """
+
+    processed_count = 0
+    failed_count = 0
+
     try:
         if flag == "single":
-            # Process a single article
+
             if not article_id:
-                raise ValueError("Article ID is required for single article processing")
-            article = Article.query.get(article_id)
-            if not article:
+                raise ValueError(
+                    "Article ID is required for single article processing"
+                )
+
+            articles = [db.session.get(Article, article_id)]
+
+            if articles[0] is None:
                 raise ValueError("Article not found")
-            article.status = ProcessingStatus.PROCESSING
-            article.summary = generate_summary(article.content)
-            article.category = generate_category(article.title, article.content)
+
         else:
-            for article in Article.query.filter_by(status=ProcessingStatus.PENDING).all():
-                article.status = ProcessingStatus.PROCESSING
-                article.summary = generate_summary(article.content)
-                article.category = generate_category(article.title, article.content)
-            article.status = ProcessingStatus.COMPLETED
-            db.session.commit()
+            articles = Article.query.filter(
+                Article.status.in_([
+                    ProcessingStatus.PENDING,
+                    ProcessingStatus.PROCESSING
+                ])
+            ).all()
+
+        for current_article in articles:
+
+            current_article_id = current_article.id
+
+            try:
+                current_article.status = ProcessingStatus.PROCESSING
+                db.session.commit()
+
+                title = current_article.title or ""
+                content = current_article.content or ""
+
+                # Generate summary even if content is None
+                current_article.summary = generate_summary(
+                    f"Title: {title}\nContent: {content}"
+                )
+
+                # Generate category using available information
+                current_article.category = generate_category(
+                    title,
+                    content
+                )
+
+                current_article.status = ProcessingStatus.COMPLETED
+
+                db.session.commit()
+
+                processed_count += 1
+
+                print(
+                    f"Successfully processed article ID: "
+                    f"{current_article_id}"
+                )
+
+            except Exception as article_error:
+
+                db.session.rollback()
+
+                failed_article = db.session.get(
+                    Article,
+                    current_article_id
+                )
+
+                if failed_article:
+                    failed_article.status = ProcessingStatus.PENDING
+                    db.session.commit()
+
+                failed_count += 1
+
+                print(
+                    f"Failed to process article ID "
+                    f"{current_article_id}: {article_error}"
+                )
+
+        return {
+            "message": "Article processing completed",
+            "processed": processed_count,
+            "failed": failed_count
+        }
+
     except Exception as e:
         db.session.rollback()
         print(f"Error processing articles: {e}")
-
+        raise
+    
 @app.route('/v1/process-specific-article/<int:article_id>', methods=['POST'])
 def process_specific_article(article_id):
     """This endpoint is used to trigger the processing of a specific article asynchronously."""

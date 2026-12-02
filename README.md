@@ -196,3 +196,46 @@ Follow these instructions to get a copy of the project up and running on your lo
       "task_id": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
       "task_status": "SUCCESS"
     }
+
+## Unit Testing
+
+The project includes unit tests to validate the core API functionalities using Python's built-in `unittest` framework.
+
+### Running Tests
+
+Run the following command from the project root directory:
+
+```bash
+python -m unittest test/test_app.py
+```
+
+### Test Cases Covered
+
+The test suite currently covers the following three test cases:
+
+1. **Health Check Test**
+   - Verifies that the `/v1/health-check` endpoint is accessible.
+   - Checks that the API returns HTTP `200 OK`.
+   - Validates the health-check response.
+
+2. **Create Article Without Category**
+   - Verifies that an article can be created without providing a category.
+   - Checks that the article is successfully created with HTTP `201 Created`.
+   - Validates that the category field is `null` and the initial processing status is `pending`.
+
+3. **Create Article With Category**
+   - Verifies that an article can be created with a predefined category.
+   - Checks that the article is successfully created with HTTP `201 Created`.
+   - Validates that the provided category is correctly stored and returned.
+
+### Expected Result
+
+If all three test cases pass, the output will look similar to:
+
+```text
+Ran 3 tests in 0.XXXs
+
+OK
+```
+
+**Note:** These tests validate the health-check and article-creation APIs. Celery background processing and task-status functionality are not covered by these three test cases.
